@@ -18,11 +18,11 @@
  *    印も変わります。つまり古い控えが混ざる心配がないので、
  *    控えがあればそれをそのまま使います（起動が速くなります）。
  *
- *  ★このファイルは 公開用を作る.py が 60a1859430 を版の印に
+ *  ★このファイルは 公開用を作る.py が 500d4accc8 を版の印に
  *    書き換えてから公開されます。
  * ============================================================ */
 
-const VERSION = '60a1859430';
+const VERSION = '500d4accc8';
 const CACHE = 'mailboard-' + VERSION;
 
 /* ★公開したものかどうか。
@@ -39,11 +39,14 @@ self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
-/* 交代したら、古い版の控えを捨てて、開いている画面をすぐ受け持ちます */
+/* 交代したら、古い版の控えを捨てて、開いている画面をすぐ受け持ちます
+ *   ★捨てるのは自分の分（mailboard- で始まるもの）だけ。kodai0625.github.io には個人のアプリが並んでいて、
+ *     控えの置き場（Cache Storage）は全部のアプリで共有です。前は、よそのアプリ（Task Board など）の
+ *     控えまで捨てていて、そのアプリが電波の無いところで開けなくなることがありました（2026-12-01 に直した） */
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
     const names = await caches.keys();
-    await Promise.all(names.map((n) => (n === CACHE ? null : caches.delete(n))));
+    await Promise.all(names.map((n) => (n.startsWith('mailboard-') && n !== CACHE ? caches.delete(n) : null)));
     await self.clients.claim();
   })());
 });
