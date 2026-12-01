@@ -62,10 +62,22 @@ const Updater = {
    * ★索引（メールの一覧）は別の場所（IndexedDB）にあるので消えません。
    */
   async force() {
+    /* ★電波が無いときは何もしません。前は、ここで控えを全部捨ててから読み直していたので、
+     *   電波の無いところで押すと、捨てたあとに取りに行けず、アプリが開けなくなりました（2026-12-01 に直した） */
+    if (navigator.onLine === false) {
+      const msg = '電波が無いので、いまは最新にできません。控えのまま使えます。';
+      if (typeof toast === 'function') toast(msg, true); else alert(msg);
+      return;
+    }
     try {
       if ('caches' in window) {
+        /* ★捨てるのは自分の分（mailboard- で始まるもの）だけ。kodai0625.github.io には個人のアプリが並んでいて、
+         *   控えの置き場は全部のアプリで共有です。前は、よそのアプリ（Task Board など）の控えまで捨てていました */
         const names = await caches.keys();
-        await Promise.all(names.map((n) => caches.delete(n)));
+        await Promise.all(names.map((n) => (n.startsWith('mailboard-') ? caches.delete(n) : null)));
+        /* 新しい世話係（sw.js）があれば、先に取りに行かせます。入るときに新しい画面一式を控えます */
+        const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+        if (reg) await reg.update().catch(() => {});
       }
     } catch (e) { /* 消せなくても、下の読み直しは行います */ }
     const p = new URLSearchParams(location.search);

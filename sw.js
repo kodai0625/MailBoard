@@ -18,11 +18,11 @@
  *    印も変わります。つまり古い控えが混ざる心配がないので、
  *    控えがあればそれをそのまま使います（起動が速くなります）。
  *
- *  ★このファイルは 公開用を作る.py が 500d4accc8 を版の印に
+ *  ★このファイルは 公開用を作る.py が a4a081cf2f を版の印に
  *    書き換えてから公開されます。
  * ============================================================ */
 
-const VERSION = '500d4accc8';
+const VERSION = 'a4a081cf2f';
 const CACHE = 'mailboard-' + VERSION;
 
 /* ★公開したものかどうか。
@@ -34,9 +34,56 @@ const CACHE = 'mailboard-' + VERSION;
  *   なので、公開したものでなければ**控えを使いません。** */
 const BUILT = /^[0-9a-f]{6,}$/.test(VERSION);
 
-/* 新しいこのファイルが届いたら、前のものを待たずにすぐ交代します */
-self.addEventListener('install', () => {
-  self.skipWaiting();
+/* ★入るとき（install）に、画面に要るもの全部（index.html と、そこに書いてある css・js・img、
+ *   manifest）を先に控えます（2026-12-01）。
+ *   前は「開いたあとに読んだもの」だけを控えていたので、1回目に開いたときは何も控えられず、
+ *   電波の無いところで開けるのは2回目に開いたあとからでした。
+ *   ★控えきれなかったら入れ替わりません（前の係と前の控えが、そのまま残ります）。
+ *     新しい版に入れ替わった直後に控えが空になり、電波の無いところで開けない、とならないように。
+ *   ★Mac の確認用（BUILT でない）では控えません（上の BUILT の説明）。すぐ交代するだけです */
+const EXTRA = ['manifest.json', 'img/app-icon-192.png', 'img/app-icon-512.png'];
+const PAGE_WAIT_MS = 3000;   // ページを開くとき、これだけ待っても返ってこなければ（電波が弱い）控えを出す
+
+/** サーバーから、ブラウザの控えを通さずに取る。ok でなければ失敗にする */
+async function fresh(url) {
+  const r = await fetch(new Request(url, { cache: 'reload' }));
+  if (!r.ok) throw new Error(url + ' ' + r.status);
+  return r;
+}
+
+/** index.html に書いてある css・js・img（css/style.css?v=… など） */
+function refsOf(html) {
+  const out = [];
+  const re = /(?:src|href)="((?:css|js|img)\/[^"]+)"/g;
+  let m;
+  while ((m = re.exec(html))) out.push(m[1]);
+  return out;
+}
+
+/** 控えに無ければ取ってきて入れる */
+async function stock(cache, u) {
+  if (await cache.match(u)) return;
+  await cache.put(u, await fresh(u));
+}
+
+/** index.html を控えに入れる。先に、そこに書いてある css・js・img（無いものだけ）を控える。
+ *  1つでも取れなければ index.html は入れ替えない（新しい index.html だけが控えに入って、
+ *  電波の無いところで js が無い、とならないように）。manifest などは取れなくても止めない */
+async function adopt(cache, res) {
+  const html = await res.clone().text();
+  await Promise.all(refsOf(html).map((u) => stock(cache, u))
+    .concat(EXTRA.map((u) => stock(cache, u).catch(() => {}))));
+  await cache.put('index.html', res.clone());
+  await cache.put('./', res);
+}
+
+self.addEventListener('install', (e) => {
+  if (!BUILT) { self.skipWaiting(); return; }
+  e.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await adopt(cache, await fresh('./'));
+    await self.skipWaiting();
+  })());
 });
 
 /* 交代したら、古い版の控えを捨てて、開いている画面をすぐ受け持ちます
@@ -58,24 +105,59 @@ async function keep(req, res) {
   return res;
 }
 
-/** 通信を先に試し、だめなら控えを出す（ページ本体むけ） */
+/** ★`cache: 'reload'` ＝ ブラウザの控えを見ずに、本当に取りに行きます。
+ *   GitHub Pages は「10分は控えていい」と言ってくるので、これが無いと
+ *   公開した直後に開き直しても**古い index.html が返って**きました
+ *   （2026-11-20）。古いブラウザでは使えないので、だめなら元のやり方に戻します。 */
+async function fetchReload(req) {
+  try {
+    return await fetch(req, { cache: 'reload' });
+  } catch (e2) {
+    if (e2 instanceof TypeError) return fetch(req);
+    throw e2;
+  }
+}
+
+/** 通信を先に試し、だめなら控えを出す（ページ本体以外むけ） */
 async function networkFirst(req) {
   try {
-    /* ★`cache: 'reload'` ＝ ブラウザの控えを見ずに、本当に取りに行きます。
-     *   GitHub Pages は「10分は控えていい」と言ってくるので、これが無いと
-     *   公開した直後に開き直しても**古い index.html が返って**きました
-     *   （2026-11-20）。古いブラウザでは使えないので、だめなら元のやり方に戻します。 */
-    try {
-      return await keep(req, await fetch(req, { cache: 'reload' }));
-    } catch (e2) {
-      if (e2 instanceof TypeError) return await keep(req, await fetch(req));
-      throw e2;
-    }
+    return await keep(req, await fetchReload(req));
   } catch (err) {
     const hit = await caches.match(req, { ignoreSearch: true });
     if (hit) return hit;
     throw err;
   }
+}
+
+/** 控えの index.html（URL の ?v= などは見ない） */
+async function cachedPage() {
+  const cache = await caches.open(CACHE);
+  return (await cache.match('index.html')) || cache.match('./');
+}
+
+/** ページ本体。通信を先に試し、3秒で返ってこなければ（電波が弱い）控えを出す。
+ *  取れた index.html は、そこに書いてある css・js を控えてから入れ替える（画面に返したあとも続ける） */
+function page(e) {
+  const req = e.request;
+  const got = fetchReload(req).then((res) => ({ res, copy: res && res.ok ? res.clone() : null }));
+  // ★e.waitUntil は、受け取ってすぐ（同じ流れの中で）呼ぶ決まり
+  e.waitUntil(got.then(async (x) => {
+    if (x.copy && BUILT) await adopt(await caches.open(CACHE), x.copy);
+  }).catch(() => {}));
+  return new Promise((ok) => {
+    let done = false;
+    const give = (r) => { if (!done && r) { done = true; ok(r); } };
+    const fallback = () => cachedPage().then((hit) => { give(hit); return hit; });
+    const timer = setTimeout(fallback, PAGE_WAIT_MS);
+    got.then((x) => {
+      clearTimeout(timer);
+      if (x.res.ok) { give(x.res); return; }
+      fallback().then((hit) => give(hit || x.res));
+    }, () => {
+      clearTimeout(timer);
+      fallback().then((hit) => give(hit || Response.error()));
+    });
+  });
 }
 
 /** 控えがあればそれを出し、無ければ取りに行く（?v= 付きのファイルむけ） */
@@ -93,8 +175,8 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== location.origin) return;          // Google への同期は素通し
   if (url.pathname.endsWith('/version.json')) return;  // 版の確認は必ず本物を見る
 
-  // ページ本体は毎回通信して確かめる。ここが今回の直したところです
-  if (req.mode === 'navigate') { e.respondWith(networkFirst(req)); return; }
+  // ページ本体は毎回通信して確かめる。電波が無い・弱いときは控え
+  if (req.mode === 'navigate') { e.respondWith(page(e)); return; }
 
   // 中身が変われば印（?v=）も変わるので、控えをそのまま使ってよい
   if (BUILT && url.searchParams.has('v')) { e.respondWith(cacheFirst(req)); return; }
